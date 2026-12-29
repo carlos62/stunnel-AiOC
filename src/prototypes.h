@@ -39,6 +39,8 @@
 #define PROTOTYPES_H
 
 #include "common.h"
+#include <aioc/aioc.h>
+
 
 #if defined(USE_PTHREAD) || defined(USE_WIN32)
 #define USE_OS_THREADS
@@ -566,6 +568,14 @@ struct client_data_struct {
     FD *sock_rfd, *sock_wfd;            /* read and write socket descriptors */
     FD *ssl_rfd, *ssl_wfd;                 /* read and write TLS descriptors */
     uint64_t sock_bytes, ssl_bytes;       /* bytes written to socket and TLS */
+    /* AiOC stream compression state (negotiated via TLS ALPN "aioc") */
+    int aioc_active;
+    AiOC_status_t *aioc_tx;
+    AiOC_status_t *aioc_rx;
+    uint8_t aioc_tx_buff[AiOC_MAXSTREAM_BLOCK + 64];
+    size_t aioc_tx_ptr;
+    uint8_t aioc_rx_buff[AiOC_MAXSTREAM_BLOCK + 64];
+    size_t aioc_rx_ptr;
     s_poll_set *fds;                                     /* file descriptors */
     struct {
         unsigned redirect:1;                     /* redirect the destination */

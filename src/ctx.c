@@ -449,6 +449,23 @@ NOEXPORT int dtls_verify_cookie(SSL *ssl,
 }
 #endif /* USE_DTLS */
 
+
+#if OPENSSL_VERSION_NUMBER >= 0x10002000L && !defined(OPENSSL_NO_TLSEXT)
+NOEXPORT int aioc_alpn_select_cb(SSL *ssl, const unsigned char **out,
+        unsigned char *outlen, const unsigned char *in, unsigned int inlen,
+        void *arg) {
+    static const unsigned char aioc_proto[] = { 4, 'a', 'i', 'o', 'c' };
+    (void)ssl;
+    (void)arg;
+    if(SSL_select_next_proto((unsigned char **)(uintptr_t)out, outlen,
+            aioc_proto, sizeof(aioc_proto), in, inlen) == OPENSSL_NPN_NEGOTIATED) {
+        return SSL_TLSEXT_ERR_OK;
+    }
+    return SSL_TLSEXT_ERR_NOACK;
+}
+#endif
+
+
 int context_init(SERVICE_OPTIONS *section) { /* init TLS context */
     s_log(LOG_DEBUG, "Initializing context [%s]", section->servname);
 
@@ -504,6 +521,19 @@ int context_init(SERVICE_OPTIONS *section) { /* init TLS context */
         ssl_error(NULL, "SSL_CTX_new");
         return 1; /* FAILED */
     }
+    
+#if OPENSSL_VERSION_NUMBER >= 0x10002000L && !defined(OPENSSL_NO_TLSEXT)
+    if(!socket_type_is_datagram(section->sock_type)) {
+        static const unsigned char aioc_proto[] = { 4, 'a', 'i', 'o', 'c' };
+        if(section->option.client) {
+            SSL_CTX_set_alpn_protos(section->ctx, aioc_proto, sizeof(aioc_proto));
+        } else {
+            SSL_CTX_set_alpn_select_cb(section->ctx, aioc_alpn_select_cb, NULL);
+        }
+    }
+#endif
+
+ 
 
 #ifdef USE_DTLS
     /* DTLS server: generate per-section cookie secret

@@ -781,6 +781,23 @@ NOEXPORT void ssl_handshake_loop(CLI *c, BIO *udp_bio) {
         throw_exception(c, 1);
     }
     ERR_clear_error(); /* silence any cached errors */
+#if OPENSSL_VERSION_NUMBER >= 0x10002000L && !defined(OPENSSL_NO_TLSEXT)
+    {
+        const unsigned char *alpn = NULL;
+        unsigned int alpn_len = 0;
+        SSL_get0_alpn_selected(c->ssl, &alpn, &alpn_len);
+        if(alpn && alpn_len == 4 && memcmp(alpn, "aioc", 4) == 0) {
+            c->aioc_active = 1;
+            c->aioc_tx = str_alloc(sizeof(AiOC_status_t));
+            c->aioc_rx = str_alloc(sizeof(AiOC_status_t));
+            AiOC_StatusReset(c->aioc_tx);
+            AiOC_StatusReset(c->aioc_rx);
+            c->aioc_tx_ptr = 0;
+            c->aioc_rx_ptr = 0;
+            s_log(LOG_INFO, "AiOC stream compression negotiated via ALPN");
+       }
+   }
+#endif
 }
 
 /* poll helper for ssl_handshake_loop() */
@@ -1047,6 +1064,72 @@ NOEXPORT void print_cipher(CLI *c) { /* print negotiated cipher */
 #endif
 }
 
+NOEXPORT void aioc_pack_tx(CLI *c) {
+    if(!c->aioc_active || c->aioc_tx_ptr > 0 || c->sock_ptr == 0)
+        return;
+
+    int chunk = c->sock_ptr > (size_t)(AiOC_MAXSTREAM_BLOCK-1) ?
+        (AiOC_MAXSTREAM_BLOCK-1) : (int)c->sock_ptr;
+    int out_len = AiOC_Stream_Compress_and_Status_Update(
+        c->aioc_tx, (uint8_cp)c->sock_buff, chunk,
+        c->aioc_tx_buff + 2, sizeof(c->aioc_tx_buff) - 2);
+    if(out_len <= 0 || out_len > AiOC_MAXSTREAM_BLOCK) {
+        s_log(LOG_ERR, "AiOC stream compression error: %d", out_len);
+        throw_exception(c, 1);
+    }
+
+    uint8_p hdr = c->aioc_tx_buff + 2;
+    if(!AiOC_write_stream_length_backward(&hdr, out_len)) {
+        s_log(LOG_ERR, "AiOC stream length encode error: %d", out_len);
+        throw_exception(c, 1);
+    }
+    size_t hdr_len = (size_t)((c->aioc_tx_buff + 2) - hdr);
+    size_t total = hdr_len + (size_t)out_len;
+    if(hdr != c->aioc_tx_buff) {
+        memmove(c->aioc_tx_buff, hdr, total);
+    }
+    c->aioc_tx_ptr = total;
+
+    memmove(c->sock_buff, c->sock_buff + chunk, c->sock_ptr - (size_t)chunk);
+    c->sock_ptr -= (size_t)chunk;
+}
+
+NOEXPORT void aioc_unpack_rx(CLI *c) {
+    if(!c->aioc_active)
+        return;
+
+    while(c->aioc_rx_ptr > 0 &&
+            (size_t)BUFFSIZE - c->ssl_ptr >= (size_t)AiOC_MAXSTREAM_BLOCK-1) {
+        uint8_p p = c->aioc_rx_buff;
+        int frame_len = AiOC_read_stream_length(&p, (int)c->aioc_rx_ptr);
+        if(frame_len == -3 || frame_len == -4) {
+            break; /* warten auf weitere Bytes von SSL_read */
+        }
+        if(frame_len <= 0 || frame_len > AiOC_MAXSTREAM_BLOCK) {
+            s_log(LOG_ERR, "AiOC invalid stream frame length: %d", frame_len);
+            throw_exception(c, 1);
+        }
+        size_t hdr_len = (size_t)(p - c->aioc_rx_buff);
+        size_t total = hdr_len + (size_t)frame_len;
+        if(c->aioc_rx_ptr < total) {
+            break; /* Frame noch unvollständig */
+        }
+
+        int plain_len = AiOC_Stream_Decompress_and_Status_Update(
+            c->aioc_rx, p, frame_len,
+            (uint8_p)c->ssl_buff + c->ssl_ptr,
+            (size_t)BUFFSIZE - c->ssl_ptr);
+        if(plain_len < 0) {
+            s_log(LOG_ERR, "AiOC stream decompression error: %d", plain_len);
+            throw_exception(c, 1);
+        }
+        c->ssl_ptr += (size_t)plain_len;
+
+        memmove(c->aioc_rx_buff, c->aioc_rx_buff + total, c->aioc_rx_ptr - total);
+        c->aioc_rx_ptr -= total;
+    }
+}
+
 /****************************** transfer TCP data */
 NOEXPORT void transfer_tcp(CLI *c) {
     int timeout; /* s_poll_wait timeout in seconds */
@@ -1075,20 +1158,18 @@ NOEXPORT void transfer_tcp(CLI *c) {
     do { /* main loop of client data transfer */
         /****************************** initialize *_wants_* */
         if(!(SSL_get_shutdown(c->ssl)&SSL_RECEIVED_SHUTDOWN) &&
-                c->ssl_ptr<(size_t)BUFFSIZE && !read_wants_write)
+                (c->aioc_active ?
+                    (c->aioc_rx_ptr < sizeof(c->aioc_rx_buff)) :
+                    (c->ssl_ptr < (size_t)BUFFSIZE)) &&
+                !read_wants_write)
             read_wants_read=1;
         if(!(SSL_get_shutdown(c->ssl)&SSL_SENT_SHUTDOWN) &&
-                c->sock_ptr && !write_wants_read)
+                (c->aioc_active ? (c->aioc_tx_ptr > 0) : (c->sock_ptr > 0)) &&
+                !write_wants_read)
             write_wants_write=1;
 
         /****************************** setup c->fds structure */
         s_poll_init(c->fds, 0); /* initialize the structure */
-        /* for plain socket open data stream = open file descriptor */
-        /* Some calls below intentionally register open descriptors without
-         * read/write interest so poll() can still report HUP/ERR.  Do not
-         * do this for sock_rfd when c->sock_buff is full: a sticky HUP with
-         * unread kernel data cannot be consumed until SSL_write() drains
-         * the buffer, causing a busy loop. */
         if(sock_open_rd && c->sock_ptr<(size_t)BUFFSIZE)
             s_poll_add(c->fds, c->sock_rfd->fd, 1, 0);
         if(sock_open_wr) /* always watch HUP/ERR on a socket open for write */
@@ -1115,8 +1196,8 @@ NOEXPORT void transfer_tcp(CLI *c) {
             timeout=0; /* process any buffered data without delay */
         } else if((sock_open_rd && /* both peers open */
                 !(SSL_get_shutdown(c->ssl)&SSL_RECEIVED_SHUTDOWN)) ||
-                c->ssl_ptr /* data buffered to write to socket */ ||
-                c->sock_ptr /* data buffered to write to TLS */) {
+                c->ssl_ptr || c->aioc_rx_ptr /* data buffered to write to socket */ ||
+                c->sock_ptr || c->aioc_tx_ptr /* data buffered to write to TLS */) {
             timeout=c->opt->timeout_idle;
         } else {
             timeout=c->opt->timeout_close;
@@ -1131,7 +1212,8 @@ NOEXPORT void transfer_tcp(CLI *c) {
                 break;
             if((sock_open_rd &&
                     !(SSL_get_shutdown(c->ssl)&SSL_RECEIVED_SHUTDOWN)) ||
-                    c->ssl_ptr || c->sock_ptr) {
+                    c->ssl_ptr || c->aioc_rx_ptr ||
+                    c->sock_ptr || c->aioc_tx_ptr) {
                 s_log(LOG_INFO, "transfer_tcp: s_poll_wait:"
                     " TIMEOUTidle exceeded: sending reset");
                 s_poll_dump(c->fds, LOG_DEBUG);
@@ -1235,6 +1317,7 @@ NOEXPORT void transfer_tcp(CLI *c) {
                 c->ssl_ptr-=(size_t)num;
                 (void)memset(c->ssl_buff+c->ssl_ptr, 0, (size_t)num); /* paranoia */
                 c->sock_bytes+=(size_t)num;
+                aioc_unpack_rx(c);
                 watchdog=0; /* reset the watchdog */
             }
         }
@@ -1245,6 +1328,7 @@ NOEXPORT void transfer_tcp(CLI *c) {
             size_t available=(size_t)BUFFSIZE-c->sock_ptr;
             ssize_t num=readsocket(c->sock_rfd->fd,
                 c->sock_buff+c->sock_ptr, available);
+ 
             switch(num) {
             case -1:
                 if(socket_needs_retry(c, "transfer_tcp: readsocket"))
@@ -1257,23 +1341,31 @@ NOEXPORT void transfer_tcp(CLI *c) {
                 break; /* do not reset the watchdog */
             default:
                 c->sock_ptr+=(size_t)num;
+                aioc_pack_tx(c);
                 watchdog=0; /* reset the watchdog */
             }
         }
 
         /****************************** update *_wants_* based on new *_ptr */
         /* this update is also required for SSL_pending() to be used */
+        aioc_pack_tx(c);
         if(!(SSL_get_shutdown(c->ssl)&SSL_RECEIVED_SHUTDOWN) &&
-                c->ssl_ptr<(size_t)BUFFSIZE && !read_wants_write)
+                (c->aioc_active ?
+                    (c->aioc_rx_ptr < sizeof(c->aioc_rx_buff)) :
+                    (c->ssl_ptr < (size_t)BUFFSIZE)) &&
+                !read_wants_write)
             read_wants_read=1;
         if(!(SSL_get_shutdown(c->ssl)&SSL_SENT_SHUTDOWN) &&
-                c->sock_ptr && !write_wants_read)
+                (c->aioc_active ? (c->aioc_tx_ptr > 0) : (c->sock_ptr > 0)) &&
+                !write_wants_read)
             write_wants_write=1;
 
         /****************************** write to TLS */
         if((write_wants_read && ssl_can_rd) ||
                 (write_wants_write && ssl_can_wr)) {
-            int num=SSL_write(c->ssl, c->sock_buff, (int)(c->sock_ptr));
+            int num = c->aioc_active ?
+                SSL_write(c->ssl, c->aioc_tx_buff, (int)(c->aioc_tx_ptr)) :
+                SSL_write(c->ssl, c->sock_buff, (int)(c->sock_ptr));
             write_wants_read=0;
             write_wants_write=0;
             switch(err=SSL_get_error(c->ssl, num)) {
@@ -1281,10 +1373,17 @@ NOEXPORT void transfer_tcp(CLI *c) {
                 if(num==0) { /* nothing was written: ignore */
                     s_log(LOG_DEBUG, "SSL_write returned 0");
                 } else {
-                    (void)memmove(c->sock_buff, c->sock_buff+num,
-                        c->sock_ptr-(size_t)num);
-                    c->sock_ptr-=(size_t)num;
-                    (void)memset(c->sock_buff+c->sock_ptr, 0, (size_t)num); /* PPD */
+                    if(c->aioc_active) {
+                        (void)memmove(c->aioc_tx_buff, c->aioc_tx_buff+num,
+                            c->aioc_tx_ptr-(size_t)num);
+                        c->aioc_tx_ptr-=(size_t)num;
+                        aioc_pack_tx(c);
+                    } else {
+                        (void)memmove(c->sock_buff, c->sock_buff+num,
+                            c->sock_ptr-(size_t)num);
+                        c->sock_ptr-=(size_t)num;
+                        (void)memset(c->sock_buff+c->sock_ptr, 0, (size_t)num); /* PPD */
+                    }
                     c->ssl_bytes+=(size_t)num;
                     watchdog=0; /* data transferred -> reset the watchdog */
                 }
@@ -1311,10 +1410,10 @@ NOEXPORT void transfer_tcp(CLI *c) {
                     break; /* a non-critical error: retry */
                 /* EOF -> buggy (e.g. Microsoft) peer:
                  * TLS socket closed without close_notify alert */
-                if(c->sock_ptr) { /* TODO: what about buffered data? */
+                if(c->sock_ptr || c->aioc_tx_ptr) { /* TODO: what about buffered data? */
                     s_log(LOG_ERR,
                         "TLS socket closed (SSL_write) with %ld unsent byte(s)",
-                        (long)c->sock_ptr);
+                        (long)(c->sock_ptr + c->aioc_tx_ptr));
                     throw_exception(c, 1); /* reset the sockets */
                 }
                 s_log(LOG_INFO, "TLS socket closed (SSL_write)");
@@ -1331,9 +1430,13 @@ NOEXPORT void transfer_tcp(CLI *c) {
                 /* it may be possible to read some pending data after
                  * writesocket() above made some room in c->ssl_buff */
                 (read_wants_write && ssl_can_wr)) {
-            size_t available=(size_t)BUFFSIZE-c->ssl_ptr;
+            size_t available = c->aioc_active ?
+                (sizeof(c->aioc_rx_buff) - c->aioc_rx_ptr) :
+                ((size_t)BUFFSIZE - c->ssl_ptr);
             int read_len=(int)available;
-            int num=SSL_read(c->ssl, c->ssl_buff+c->ssl_ptr, read_len);
+            int num = c->aioc_active ?
+                SSL_read(c->ssl, c->aioc_rx_buff+c->aioc_rx_ptr, read_len) :
+                SSL_read(c->ssl, c->ssl_buff+c->ssl_ptr, read_len);
 
             read_wants_read=0;
             read_wants_write=0;
@@ -1342,7 +1445,12 @@ NOEXPORT void transfer_tcp(CLI *c) {
                 if(num==0) { /* nothing was read: ignore */
                     s_log(LOG_DEBUG, "SSL_read returned 0");
                 } else {
-                    c->ssl_ptr+=(size_t)num;
+                    if(c->aioc_active) {
+                        c->aioc_rx_ptr+=(size_t)num;
+                        aioc_unpack_rx(c);
+                    } else {
+                        c->ssl_ptr+=(size_t)num;
+                    }
                     watchdog=0; /* data transferred -> reset the watchdog */
                 }
                 break;
@@ -1465,7 +1573,7 @@ NOEXPORT void transfer_tcp(CLI *c) {
 
         /****************************** check write shutdown conditions */
         if(sock_open_wr && SSL_get_shutdown(c->ssl)&SSL_RECEIVED_SHUTDOWN &&
-                !c->ssl_ptr) {
+                !c->ssl_ptr && !c->aioc_rx_ptr) {
             sock_open_wr=0; /* no further write allowed */
             if(!c->sock_wfd->is_socket) {
                 s_log(LOG_DEBUG, "Closing the file descriptor");
@@ -1478,7 +1586,7 @@ NOEXPORT void transfer_tcp(CLI *c) {
             }
         }
         if(!(SSL_get_shutdown(c->ssl)&SSL_SENT_SHUTDOWN) && !sock_open_rd &&
-                !c->sock_ptr && !write_wants_write) {
+                !c->sock_ptr && !c->aioc_tx_ptr && !write_wants_write) {
             if(SSL_version(c->ssl)!=SSL2_VERSION) {
                 s_log(LOG_DEBUG, "Sending close_notify alert");
                 shutdown_wants_write=1;
@@ -1537,7 +1645,8 @@ NOEXPORT void transfer_tcp(CLI *c) {
             throw_exception(c, 1);
         }
 
-    } while(sock_open_wr || !(SSL_get_shutdown(c->ssl)&SSL_SENT_SHUTDOWN) ||
+    } while(sock_open_wr || c->aioc_rx_ptr ||
+        !(SSL_get_shutdown(c->ssl)&SSL_SENT_SHUTDOWN) ||
         shutdown_wants_read || shutdown_wants_write);
 }
 

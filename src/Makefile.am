@@ -19,23 +19,23 @@ win32_cli_sources = ui_win_cli.c
 # Unix executables and shared library                                         #
 ###############################################################################
 
-bin_PROGRAMS = stunnel
-stunnel_SOURCES = $(common_headers) $(common_sources) $(unix_sources)
+bin_PROGRAMS = stunnel-aioc
+stunnel_aioc_SOURCES = $(common_headers) $(common_sources) $(unix_sources)
 bin_SCRIPTS = stunnel3
 
 EXTRA_DIST = stunnel3.in
 CLEANFILES = stunnel3
 
 # Red Hat "by design" bug #82369
-stunnel_CPPFLAGS = -I$(SYSROOT)/usr/kerberos/include
+stunnel_aioc_CPPFLAGS = -I$(SYSROOT)/usr/kerberos/include
 
 # Additional preprocessor definitions
-stunnel_CPPFLAGS += -I$(SSLDIR)/include
-stunnel_CPPFLAGS += -DLIBDIR='"$(pkglibdir)"'
-stunnel_CPPFLAGS += -DCONFDIR='"$(sysconfdir)/stunnel"'
+stunnel_aioc_CPPFLAGS += -I$(SSLDIR)/include
+stunnel_aioc_CPPFLAGS += -DLIBDIR='"$(pkglibdir)"'
+stunnel_aioc_CPPFLAGS += -DCONFDIR='"$(sysconfdir)/stunnel"'
 
-# TLS library
-stunnel_LDFLAGS = -L$(SSLDIR)/lib64 -L$(SSLDIR)/lib -lssl -lcrypto
+# TLS & AiOC libraries
+stunnel_aioc_LDFLAGS = -L$(SSLDIR)/lib64 -L$(SSLDIR)/lib -lssl -lcrypto -lAiOC
 
 # Apply substitutions
 edit = sed \
