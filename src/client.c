@@ -351,6 +351,37 @@ NOEXPORT void client_run(CLI *c) {
         "Connection %s: %llu byte(s) sent to TLS, %llu byte(s) sent to socket",
         close_status,
         (unsigned long long)c->ssl_bytes, (unsigned long long)c->sock_bytes);
+    
+    if(c->aioc_active && c->aioc_tx && c->aioc_rx) {
+        AiOC_status_t *tx = c->aioc_tx;
+        AiOC_status_t *rx = c->aioc_rx;
+        double tx_pct = tx->Anzahl_Uncompressed_Bytes > 0 ?
+            100.0 * (1.0 - (double)tx->Anzahl_Compressed_Bytes / (double)tx->Anzahl_Uncompressed_Bytes) : 0.0;
+        double rx_pct = rx->Anzahl_Uncompressed_Bytes > 0 ?
+            100.0 * (1.0 - (double)rx->Anzahl_Compressed_Bytes / (double)rx->Anzahl_Uncompressed_Bytes) : 0.0;
+        s_log(LOG_NOTICE,
+            "AIOC TX: %lld -> %lld B (%.1f%% saved) | UTFC saved: %lld B (%lld pkts), LIC saved: %lld B (%lld pkts), bypass: %lld pkts",
+            (long long)tx->Anzahl_Uncompressed_Bytes,
+            (long long)tx->Anzahl_Compressed_Bytes,
+            tx_pct,
+            (long long)tx->UtfC_Performance,
+            (long long)tx->Anzahl_UtfC_Compressed_Packets,
+            (long long)tx->LIC_Performance,
+            (long long)tx->Anzahl_LIC_Compressed_Packets,
+            (long long)tx->Anzahl_Bypass_Packets);
+        s_log(LOG_NOTICE,
+            "AIOC RX: %lld -> %lld B (%.1f%% saved) | UTFC saved: %lld B (%lld pkts), LIC saved: %lld B (%lld pkts), bypass: %lld pkts",
+            (long long)rx->Anzahl_Uncompressed_Bytes,
+            (long long)rx->Anzahl_Compressed_Bytes,
+            rx_pct,
+            (long long)rx->UtfC_Performance,
+            (long long)rx->Anzahl_UtfC_Compressed_Packets,
+            (long long)rx->LIC_Performance,
+            (long long)rx->Anzahl_LIC_Compressed_Packets,
+            (long long)rx->Anzahl_Bypass_Packets);
+    }
+
+    
 #ifdef USE_WIN32
     if(capwin_hwnd && (rst_remote || rst_local)) {
         LONG was_connected=InterlockedExchange(&capwin_connectivity, 0);

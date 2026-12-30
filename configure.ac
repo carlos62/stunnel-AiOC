@@ -1,6 +1,6 @@
 # Process this file with autoconf to produce a configure script.
 
-AC_INIT([stunnel],[5.83])
+AC_INIT([stunnel-aioc],[5.83])
 
 AC_MSG_NOTICE([**************************************** initialization])
 PACKAGE_VERSION_MAJOR="${PACKAGE_VERSION%%.*}"
@@ -16,7 +16,7 @@ AC_CONFIG_AUX_DIR(auto)
 AC_CONFIG_MACRO_DIR([m4])
 AC_CONFIG_HEADERS([src/config.h])
 AC_USE_SYSTEM_EXTENSIONS
-AC_CONFIG_SRCDIR([src/stunnel.c])
+AC_CONFIG_SR·CDIR([src/stunnel.c])
 AM_INIT_AUTOMAKE([foreign])
 
 AC_CANONICAL_HOST

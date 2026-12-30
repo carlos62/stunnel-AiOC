@@ -1,0 +1,4 @@
+DEBUG: 2026-12-29 10:12:05,055: [get_version] Trying to obtain the version of /home/carlos62/sources/config/stunnel-AiOC/tests/../src/stunnel
+DEBUG: 2026-12-29 10:12:05,055: [get_version] Started `/home/carlos62/sources/config/stunnel-AiOC/tests/../src/stunnel -version` as process 59050
+INFO: 2026-12-29 10:12:05,064: [check_version] Got stunnel version 5.83
+WARNING: 2026-12-29 10:12:05,064: [main] Unsupported version: Stunnel was compiled and run with different OpenSSL versions

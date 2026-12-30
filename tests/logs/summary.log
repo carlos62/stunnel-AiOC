@@ -1,0 +1,36 @@
+CRYPTO_set_mem_functions failed: leak detection disabled
+Initializing inetd mode configuration
+stunnel 5.83 on x86_64-pc-linux-gnu platform
+Compiled/running with LibreSSL 4.4.1
+Threading:PTHREAD Sockets:POLL,IPv6,SYSTEMD TLS:SNI,DTLS
+ 
+Global options:
+RNDbytes               = 1024
+RNDfile                = /dev/urandom
+RNDoverwrite           = yes
+ 
+Service-level options:
+ciphers                = HIGH:!aNULL:!SSLv2:!DH:!kDHEPSK
+ciphersuites           = TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256 (with TLSv1.3)
+curves                 = X25519:P-256:P-521:P-384
+debug                  = daemon.notice
+logId                  = sequential
+options                = NO_SSLv2
+options                = NO_SSLv3
+securityLevel          = 2
+sessionCacheSize       = 1000
+sessionCacheTimeout    = 300 seconds
+stack                  = 131072 bytes
+TIMEOUTbusy            = 300 seconds
+TIMEOUTclose           = 60 seconds
+TIMEOUTconnect         = 10 seconds
+TIMEOUTidle            = 43200 seconds
+verify                 = none
+
+
+Summary:
+	succeeded: 0
+	failed: 0
+	skipped: 0
+
+Testing results: /home/carlos62/sources/config/stunnel-AiOC/tests/logs/results.log
